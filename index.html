@@ -1047,6 +1047,7 @@ function monthInFile(f){
 /* Gộp các tên khoa cùng một khoa */
 const DEPT_MERGE=[
   [/noi than/,'Khoa nội thận - tiết niệu'],
+  [/\bkham benh\b|^khoa kham$|theo yeu cau|dieu tri theo yc|\bdtyc\b/,'Khoa khám bệnh - điều trị theo yêu cầu'],
   [/hoi suc|chong doc|\bhs ?tc\b|\bhscc\b|\bhst\W*cc\W*d\b|\bhstccd\b|\bhstc\W*cd\b|\bicu\b/,'Khoa hồi sức tích cực chống độc']
 ];
 function canonDept(d){const s=norm(d).replace(/đ/g,'d');for(const [re,name] of DEPT_MERGE)if(re.test(s))return name;return d}
@@ -1067,13 +1068,13 @@ function soFileHosp(f,ps){if(f.hosp)return f.hosp;
     for(const v of cand){const t=String(v??'').trim();const n=norm(t);if(t.length<80&&!t.includes(':')&&/^(benh vien|bv |trung tam y te|ttyt|phong kham)/.test(n)&&!/^__empty/.test(n))return titleVN(t)}}
   return hospFromName(f.name)}
 function soSetHosp(id,v){const f=S.files.find(x=>x.id===id);if(!f)return;f.hosp=v.trim();save();renderSo()}
-function soRecords(){const out=[],info=[];
+function soRecords(){const out=[],info=[],gseen=new Set();
   S.files.filter(f=>f.scope==='so').forEach(f=>{const cfg=S.so[f.id]||(S.so[f.id]={});const ps=soParseAll(f);const p=ps.length?ps.slice().sort((x,y)=>y.sc-x.sc)[0]:null;
     if(cfg.use===undefined)cfg.use=!!p;
     if(!cfg.month)cfg.month=guessMonth(f.name)||monthInFile(f);
     const it={f,p,cfg,samp:'',sheets:ps.length};info.push(it);
     if(!p)return;
-    const fh=soFileHosp(f,ps);const rec=[],seen=new Set();let dup=0;const perDrug={};
+    const fh=soFileHosp(f,ps);const rec=[],seen=new Set();let dup=0,rdup=0;const perDrug={};
     ps.forEach(ps1=>{
       const m=Object.assign({},ps1.auto,cfg.map||{});soFixCols(ps1,m,cfg);
       let ne=0,nk=0;
@@ -1091,15 +1092,19 @@ function soRecords(){const out=[],info=[];
         if(!dept&&!drug)return;if(/^tong( cong)?$/.test(norm(dept))||/^tong( cong)?$/.test(norm(drug)))return;
         const ucell=m.unit?String(r[m.unit]??'').trim():'';
         const rm=rowMonth(m.date?r[m.date]:'')||cfg.month;if(!/^\d{4}-\d{2}$/.test(rm||''))return;
-        r1.push({src:f.name,sheet:ps1.sheet,month:rm,dept:dept||'(không rõ)',drug,unit:ucell?unitOf(ucell):(ctx.unit||'(không rõ)'),qty:q,xq:xv,nq:nv,hosp:(m.hosp?String(r[m.hosp]??'').trim():'')||fh})});
+        /* cùng một chứng từ có trong 2 file (file tải trùng, hoặc 2 thẻ kho chồng ngày) thì chỉ tính 1 lần */
+        if(!ps1._kc){const L=c=>norm((ps1.lab&&ps1.lab[c])||'');ps1._kc=ps1.cols.filter(c=>/chung tu|^ngay\b|lo san xuat|^so lo|^lo\b/.test(L(c))&&!/han/.test(L(c)))}
+        const kc=ps1._kc.map(c=>String(r[c]??'').trim());let rk='';
+        if(cfg.use!==false&&kc.filter(Boolean).length>=2){rk=fh+'|'+(ctx.drug||drug)+'|'+kc.join('¦')+'|'+xv+'|'+nv+'|'+norm(m.dept?r[m.dept]:'');if(gseen.has(rk)){rdup++;return}}
+        r1.push({_rk:rk,src:f.name,sheet:ps1.sheet,month:rm,dept:dept||'(không rõ)',drug,unit:ucell?unitOf(ucell):(ctx.unit||'(không rõ)'),qty:q,xq:xv,nq:nv,hosp:(m.hosp?String(r[m.hosp]??'').trim():'')||fh})});
       if(!r1.length)return;
       /* sheet sao chép (ví dụ "Sheet1 (2)") có cùng thuốc và cùng số liệu thì không cộng lại */
       const sig=r1.map(x=>x.drug+'|'+x.month+'|'+x.dept+'|'+x.xq+'|'+x.nq).sort().join('#');
-      if(seen.has(sig)){dup++;return}seen.add(sig);rec.push(...r1);
+      if(seen.has(sig)){dup++;return}seen.add(sig);if(cfg.use!==false)r1.forEach(x=>{if(x._rk)gseen.add(x._rk)});r1.forEach(x=>delete x._rk);rec.push(...r1);
       r1.forEach(x=>{perDrug[x.drug]=(perDrug[x.drug]||0)+x.qty})});
     const sx=rec.reduce((s,r)=>s+r.xq,0),sn=rec.reduce((s,r)=>s+r.nq,0);
     const nd=Object.keys(perDrug).length;
-    it.hosp=fh;it.samp=(ps.length>1?ps.length+' sheet, '+nd+' thuốc'+(dup?' (bỏ '+dup+' sheet trùng)':'')+' | ':'')+[...new Set(rec.map(r=>r.dept))].slice(0,3).join('; ')+' | ĐVT: '+([...new Set(rec.map(r=>r.unit))].slice(0,6).join(', ')||'-')+' | Tổng xuất '+fmtQ(sx)+' − nhập trả '+fmtQ(sn)+' = dùng '+fmtQ(sx-sn)+(p.auto.in||sn?'':' (chưa tìm thấy cột Nhập)');
+    it.hosp=fh;it.samp=(ps.length>1?ps.length+' sheet, '+nd+' thuốc'+(dup?' (bỏ '+dup+' sheet trùng)':'')+' | ':'')+(rdup?'⚠ Bỏ '+rdup+' dòng đã có ở file khác (trùng chứng từ) | ':'')+[...new Set(rec.map(r=>r.dept))].slice(0,3).join('; ')+' | ĐVT: '+([...new Set(rec.map(r=>r.unit))].slice(0,6).join(', ')||'-')+' | Tổng xuất '+fmtQ(sx)+' − nhập trả '+fmtQ(sn)+' = dùng '+fmtQ(sx-sn)+(p.auto.in||sn?'':' (chưa tìm thấy cột Nhập)');
     if(nd>1)it.samp+=' | Thuốc: '+Object.entries(perDrug).sort((a,b)=>b[1]-a[1]).map(([d,v])=>shortDrug(d)+' '+fmtQ(v)).join(', ');
     cfg.ms=[...new Set(rec.map(r=>r.month))].sort();cfg.nd=nd;
     if(cfg.ms.length>1||(cfg.ms.length&&cfg.ms[0]!==cfg.month))it.samp+=' | Tách theo cột Ngày: '+cfg.ms.map(x=>{const a=rec.filter(r=>r.month===x);return 'T'+ymL(x)+' dùng '+fmtQ(a.reduce((s,r)=>s+r.qty,0))}).join(', ');
